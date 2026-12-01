@@ -206,7 +206,7 @@ let package = Package(
         // CellBase directly instead of restating CellProtocol's rules.
         .package(
             url: "https://github.com/Digipomps/CellProtocol.git",
-            revision: "033875c86fb1fddac643638fede6f36b0c32a820"
+            revision: "2b71d6a56b41cfc0d6345c03add0e79ae98622c6"
         )
     ],
     targets: targets
