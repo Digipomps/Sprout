@@ -1,5 +1,5 @@
 {
-  "originHash" : "d2175a9f0786a75db7192a1b808d191bcb1cf27a164947aedbcf0eb4098c045f",
+  "originHash" : "d2ec8bbd8b974479dff5f1b62b532783cf9210ee590494722f4afccfaeef8315",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -33,7 +33,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Digipomps/CellProtocol.git",
       "state" : {
-        "revision" : "033875c86fb1fddac643638fede6f36b0c32a820"
+        "revision" : "fbba405bb48adf7b4108ef0e1ad8ff39a544c3b2"
       }
     },
     {
