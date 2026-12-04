@@ -201,12 +201,12 @@ let package = Package(
             url: "https://github.com/apple/swift-crypto.git",
             "4.5.2"..<"5.0.0"
         ),
-        // Same revision as HavenAgentD pins (CellProtocol main b056a6b: #94 musl support + HD-0530 closeAndJoin fix,
+        // Same revision as HavenAgentD pins (CellProtocol 329aa42: main 4e4a9c8 + HD-0530 closeAndJoin fix,
         // needed by the static Linux release). SproutCore uses
         // CellBase directly instead of restating CellProtocol's rules.
         .package(
             url: "https://github.com/Digipomps/CellProtocol.git",
-            revision: "b056a6bd55028c684fe4c623c71a417f7855b513"
+            revision: "329aa424d829f7c8a49e2de591b3330a8535e062"
         )
     ],
     targets: targets
