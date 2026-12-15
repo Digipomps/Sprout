@@ -74,7 +74,8 @@ public struct DockerScaffoldRuntime: ScaffoldImageRuntime {
                     defer { try? handle.close() }
                     let errorData = try handle.read(upToCount: 65_537) ?? Data()
                     let message = String(decoding: errorData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if message == "Error response from daemon: No such image: \(missingImage)" {
+                    if ["Error response from daemon: No such image: ", "Error: No such image: ",
+                        "Error: No such object: "].contains(where: { message == $0 + missingImage }) {
                         return Data(#"{"digests":[],"os":"","architecture":""}"#.utf8)
                     }
                 }
@@ -125,8 +126,16 @@ public struct ScaffoldInstaller: Sendable {
             _ = try ScaffoldInstallationPlan.make(catalog: catalog, domain: domain, publisherKeys: publisherKeys,
                                                  purposes: purposes, platform: platform, channel: channel)
             guard let spec = artifact.installation else { throw ScaffoldInstallationError.unsupportedArtifact(artifact.artifact_id) }
-            if !offline { try await runtime.pull(image: spec.image, platform: spec.container_platform) }
-            guard try await runtime.contains(image: spec.image, platform: spec.container_platform) else { throw ScaffoldInstallationError.digestNotInstalled }
+            // Reuse only the exact signed repository, digest and architecture.
+            // An unavailable daemon is an error, not a cache miss.
+            let present = try await runtime.contains(image: spec.image, platform: spec.container_platform)
+            if !present {
+                guard !offline else { throw ScaffoldInstallationError.digestNotInstalled }
+                try await runtime.pull(image: spec.image, platform: spec.container_platform)
+                guard try await runtime.contains(image: spec.image, platform: spec.container_platform) else {
+                    throw ScaffoldInstallationError.digestNotInstalled
+                }
+            }
             receipts.append(.init(artifact_id: artifact.artifact_id, image: spec.image, platform: spec.container_platform,
                 installed_at: ISO8601DateFormatter().string(from: Date()), catalog_id: plan.catalog_id,
                 catalog_sha256_b64url: plan.catalog_sha256_b64url, publisher: plan.publisher,

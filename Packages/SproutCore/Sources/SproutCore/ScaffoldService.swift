@@ -1,6 +1,7 @@
 import Foundation
 import SproutResolverAdapter
 import SproutCrypto
+import SproutStorage
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -22,7 +23,7 @@ public enum ScaffoldServiceError: Error, Equatable, CustomStringConvertible {
     public var description: String {
         switch self {
         case .unsupportedPlatform: return "Automatisk tjenesteoppstart krever Linux. Bruk --download-only for bare bildeinstallasjon."
-        case .rootRequired: return "Tjenesteinstallasjon krever root. Start den samme sprout-kommandoen med sudo."
+        case .rootRequired: return "Tjenesteinstallasjon krever en autorisert Linux-administrator. Bruk sprout server plan for å se planen uten å endre verten."
         case .invalidConfiguration: return "Ugyldig instans, port eller HTTPS-adresse. Bruk --instance NAME --port 9089 --public-origin https://HOST --admin-port PORT --admin-public-origin https://ADMIN_HOST (utelat standardport :443)."
         case .missingServiceProfile: return "Den signerte katalogen mangler en komplett web/Admin/agent-stack for formaalet. Bruk --download-only for bare bildeinstallasjon."
         case .multipleServices: return "Denne tjenesteprofilen krever akkurat en web-scaffold, en AdminScaffold og en nodeagent med signerte avhengigheter."
@@ -101,6 +102,20 @@ public struct ScaffoldServiceRequest: Codable, Equatable, Sendable {
             catalog_id: plan.catalog_id, catalog_domain: plan.scaffold_domain, resource_limits: stackResourceLimits)
     }
 
+    /// Only derive routing names from the operator's own DNS input. Never
+    /// infer a public origin from the publisher or the machine's hostname.
+    public static func server(plan: ScaffoldInstallationPlan, host: String, instance: String,
+                              port: String? = nil, adminPort: String? = nil,
+                              adminOrigin: String? = nil) throws -> Self {
+        let name = try StarterIdentityStore.validateDomain(host)
+        guard let web = Int(port ?? "9089"), let admin = Int(adminPort ?? "9098"),
+              !name.hasSuffix(".localhost"), !name.hasSuffix(".local") else {
+            throw ScaffoldServiceError.invalidConfiguration
+        }
+        return try make(plan: plan, instance: instance, port: web, publicOrigin: "https://" + name,
+                        adminPort: admin, adminPublicOrigin: adminOrigin ?? "https://admin." + name)
+    }
+
     public static func status(instance: String) throws -> Self {
         guard validInstance(instance) else { throw ScaffoldServiceError.invalidConfiguration }
         return Self(schema: "haven.sprout.service-request.v1", operation: "status",
@@ -129,6 +144,30 @@ public struct ScaffoldServiceRequest: Codable, Equatable, Sendable {
 }
 
 public enum ScaffoldServiceController {
+    /// Read-only hints. The coordinator still performs authoritative checks
+    /// of ownership, access, daemon, ports and existing generations.
+    public static func missingHostTools() -> [String] {
+        #if os(Linux)
+        let files = FileManager.default
+        var missing = ["python3", "docker", "openssl", "unshare", "setpriv"].filter {
+            !files.isExecutableFile(atPath: "/usr/bin/" + $0)
+        }
+        #if arch(arm64)
+        let arch = "aarch64"
+        #else
+        let arch = "x86_64"
+        #endif
+        if !["/usr/lib", "/lib"].contains(where: {
+            files.fileExists(atPath: "\($0)/\(arch)-linux-gnu/libjemalloc.so.2")
+        }) { missing.append("libjemalloc2") }
+        if !files.fileExists(atPath: "/var/run/docker.sock") { missing.append("lokal Docker-tjeneste") }
+        if geteuid() != 0 { missing.append("autorisert administrator") }
+        return missing
+        #else
+        return ["Linux"]
+        #endif
+    }
+
     public static func requireHostAccess() throws {
         #if !os(Linux)
         throw ScaffoldServiceError.unsupportedPlatform

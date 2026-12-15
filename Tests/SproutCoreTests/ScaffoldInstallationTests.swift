@@ -203,6 +203,8 @@ final class ScaffoldInstallationTests: XCTestCase {
         XCTAssertTrue(pulledImages.contains(try XCTUnwrap(base.installation).image), "Downloaded dependencies remain available for retry")
         await runtime.failPull(of: nil)
         let receipts = try await install(installer, signed)
+        let attempts = await runtime.pulls
+        XCTAssertEqual(attempts, [try pull(base), try pull(web), try pull(web)])
         XCTAssertEqual(receipts.count, 2)
         XCTAssertEqual(try receiptFiles(root).count, 1)
         let inspected = try await installer.inspect()
@@ -267,7 +269,7 @@ final class ScaffoldInstallationTests: XCTestCase {
         let missing = try await installer.inspect()
         XCTAssertEqual(missing.first?.status, "missing-image")
         let calls = await runtime.pulls
-        XCTAssertEqual(calls.count, 2, "Inspection must not silently reinstall")
+        XCTAssertEqual(calls.count, 1, "A verified digest must survive repeat installation without a second pull")
     }
 
     func testInspectionRejectsTamperedImageAndSignedCatalog() async throws {
@@ -392,6 +394,23 @@ final class ScaffoldInstallationTests: XCTestCase {
         XCTAssertNil(record["image"])
         XCTAssertNil(record["public_origin"])
         XCTAssertEqual(record["operation"] as? String, "status")
+    }
+
+    func testServerDerivesBothOriginsAndPreservesStackValidation() throws {
+        let selected = try plan(catalog(stackArtifacts()))
+        let request = try ScaffoldServiceRequest.server(plan: selected, host: "Haven.Example.org", instance: "test")
+        XCTAssertEqual(request.public_origin, "https://haven.example.org")
+        XCTAssertEqual(request.admin_public_origin, "https://admin.haven.example.org")
+        XCTAssertEqual(request.listen_port, 9089)
+        XCTAssertEqual(request.admin_listen_port, 9098)
+        XCTAssertEqual(request.catalog_publisher, selected.publisher)
+        for host in ["localhost", "127.0.0.1", "a.local", "bad.localhost", "a.b/x", "a.b:443", "a@a.b", "x..org"] {
+            XCTAssertThrowsError(try ScaffoldServiceRequest.server(plan: selected, host: host, instance: "test"))
+        }
+        XCTAssertThrowsError(try ScaffoldServiceRequest.server(plan: selected, host: "a.b", instance: "test", port: "9098"))
+        XCTAssertThrowsError(try ScaffoldServiceRequest.server(plan: selected, host: "a.b", instance: "test", port: "x"))
+        XCTAssertThrowsError(try ScaffoldServiceRequest.server(plan: selected, host: "a.b", instance: "test",
+                                                               adminOrigin: "https://a.b"))
     }
 
     private func stackArtifacts() throws -> [ScaffoldExecutableArtifact] {

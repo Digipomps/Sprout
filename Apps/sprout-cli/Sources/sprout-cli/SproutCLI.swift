@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import SproutCore
 import SproutBridge
 import SproutCrypto
@@ -12,6 +17,14 @@ struct SproutCLI {
         let arguments = Array(CommandLine.arguments.dropFirst())
         do {
             guard !arguments.isEmpty else {
+                #if os(Linux)
+                // Keep piped onboarding scripts compatible. A human on an SSH
+                // terminal can install without creating a personal identity.
+                if isatty(STDIN_FILENO) == 1 {
+                    try await serverWelcome()
+                    return
+                }
+                #endif
                 try await runOnboarding(arguments: [])
                 return
             }
@@ -48,6 +61,8 @@ struct SproutCLI {
                 try runBridges(arguments: Array(arguments.dropFirst()))
             case "owner":
                 try await runOwner(arguments: Array(arguments.dropFirst()))
+            case "server":
+                try await runServer(arguments: Array(arguments.dropFirst()))
             case "scaffold":
                 try await runScaffold(arguments: Array(arguments.dropFirst()))
             case "software":
@@ -1572,7 +1587,7 @@ struct SproutCLI {
     }
 
     private static func printUsage() {
-        print("Start sprout uten argumenter for en gjenopptakbar terminaldialog. Se sprout onboard --help.")
+        print("Linux-terminal: start sprout for servervalg. Personoppsett: sprout onboard. Server: sprout server --help.")
         print("sprout doctor [--json] kontrollerer runtime og kryptografi lokalt, uten aa lese identiteter eller kontakte nettverket.")
         let text = """
         sprout commands:
@@ -1583,6 +1598,7 @@ struct SproutCLI {
           sprout owner show --domain <local-scaffold-domain> [--root <dir>] [--out <json>]
           sprout owner list [--root <dir>] [--out <json>]
           sprout owner trust-root --domain <local-scaffold-domain> [--root <dir>] [--resolver-public-keys <k1,k2>] [--bridge-owner-public-keys <k1,k2>] [--resolver-base-url <https://domain>] [--starter-bootstrap-url <https://domain/v1/resolver/starter-auth/intent>] [--bridge-discovery-url <https://domain/v1/bridges/query>] [--software-catalog-url <https://domain/.well-known/haven-executable-catalog.json>] [--descriptor-id <id>] [--issued-at <ISO8601>] [--expires-at <ISO8601>] [--now <ISO8601>] [--out <json>]
+          sprout server [plan|status] [--host HOST] [--domain HOST] [--trusted-publisher-key KEY]
           sprout scaffold [purposes|plan|install|status] --domain <d> [--purpose <id,id>] [--catalog <file>] [--trusted-publisher-key <key>] [--root <dir>] [--yes]
           sprout software fetch --domain <d> [--trust-root <file>] [--catalog-url <https://domain/.well-known/haven-executable-catalog.json>] [--trusted-publisher-keys <k1,k2>] [--now <ISO8601>] [--out <json>]
           sprout software verify --catalog <file> [--domain <d>] [--trust-root <file>] [--trusted-publisher-keys <k1,k2>] [--now <ISO8601>]
@@ -1727,7 +1743,7 @@ private struct StarterAuthSource: Codable {
     }
 }
 
-private enum CLIError: Error {
+enum CLIError: Error {
     case invalidArguments(String)
 }
 

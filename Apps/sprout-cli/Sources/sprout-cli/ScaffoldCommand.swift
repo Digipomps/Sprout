@@ -5,9 +5,64 @@ import SproutResolverAdapter
 import SproutStorage
 
 extension SproutCLI {
+    @MainActor
+    static func serverWelcome() async throws {
+        print("""
+        HAVEN på denne serveren
+        1. Installer eller gjenoppta nødvendige tjenester
+        2. Kontroller tjenestene som kjører
+        3. Sett opp personlig tilgang til HAVEN
+        """)
+        let choice: String
+        do { choice = try scaffoldAnswer("Velg 1–3, eller /pause for å avslutte.") }
+        catch OnboardingError.paused { return }
+        switch choice {
+        case "1": try await runServer(arguments: [])
+        case "2": try await runServer(arguments: ["status"])
+        case "3": try await runOnboarding(arguments: [])
+        default: throw OnboardingError.invalidInput
+        }
+    }
+
+    @MainActor
+    static func runServer(arguments: [String]) async throws {
+        if arguments.contains("--help") || arguments.contains("-h") {
+            print("""
+            sprout server [plan|status] [--host HOST] [--instance NAME] [--purpose ID,ID]
+              [--domain HOST] [--trusted-publisher-key KEY] [--catalog FILE] [--root DIRECTORY]
+              [--admin-public-origin https://HOST] [--port PORT] [--admin-port PORT]
+            Velg formål fra en signert katalog. Plan endrer ikke serveren.
+            Standard utgiverdomene er haven.digipomps.org. En eksplisitt, uavhengig
+            kontrollert utgivernøkkel velger direkte signert katalog på samme domene.
+            HOST er eget DNS-navn, med separat admin.HOST. HTTPS må peke mot
+            lokale porter 9089 og 9098. Status bruker bare lokal tilstand.
+            """)
+            return
+        }
+        do {
+            if arguments.first == "status" {
+                let tail = Array(arguments.dropFirst())
+                guard tail.isEmpty || (tail.count == 2 && tail.first == "--instance") else {
+                    throw OnboardingError.invalidInput
+                }
+                try await runScaffold(arguments: ["status", "--instance", tail.last ?? "scaffold"])
+            } else {
+                try await runScaffold(arguments: arguments, guided: true)
+            }
+        } catch OnboardingError.paused {
+            print("Avsluttet. Start Sprout igjen for å fortsette.")
+        } catch let error as ScaffoldExecutableCatalogHTTPClientError {
+            throw CLIError.invalidArguments("Utgiveren leverer ingen brukbar katalog (\(error)). Prøv igjen senere.")
+        } catch is ScaffoldExecutableCatalogValidationError {
+            throw CLIError.invalidArguments("Katalogens signatur, innhold eller gyldighet kunne ikke bekreftes. Kontroller utgiveren.")
+        } catch ScaffoldInstallationError.dockerFailed(let code) {
+            throw CLIError.invalidArguments("Docker feilet (\(code)). Kontroller lokal Docker og lesetilgang til bildene. Prøv samme plan igjen.")
+        }
+    }
+
     /// Local scaffold administration does not confer remote Entity rights.
     @MainActor
-    static func runScaffold(arguments: [String]) async throws {
+    static func runScaffold(arguments: [String], guided: Bool = false) async throws {
         if arguments.contains("--help") || arguments.contains("-h") {
             print("""
             sprout scaffold [purposes|plan|install|status] --domain HOST [--purpose ID,ID] [--channel stable|beta]
@@ -26,7 +81,12 @@ extension SproutCLI {
         var rest = arguments
         let command = rest.first.map { !$0.hasPrefix("--") } == true ? rest.removeFirst() : "dialogue"
         guard ["dialogue", "purposes", "plan", "install", "status"].contains(command) else { throw OnboardingError.invalidInput }
-        let allowed: Set<String> = ["domain", "purpose", "channel", "catalog", "catalog-url", "trusted-publisher-key", "root", "yes", "offline", "download-only", "instance", "port", "public-origin", "admin-port", "admin-public-origin"]
+        var allowed: Set<String> = ["domain", "purpose", "channel", "catalog", "catalog-url", "trusted-publisher-key", "root", "yes", "offline", "download-only", "instance", "port", "public-origin", "admin-port", "admin-public-origin"]
+        if guided {
+            guard ["plan", "dialogue", "install"].contains(command) else { throw OnboardingError.invalidInput }
+            allowed.subtract(["catalog-url", "yes", "download-only", "public-origin"])
+            allowed.insert("host")
+        }
         var flags: [String: String] = [:]
         while !rest.isEmpty {
             let flag = rest.removeFirst()
@@ -48,8 +108,12 @@ extension SproutCLI {
             try scaffoldJSON(await ScaffoldInstaller(root: installs, runtime: DockerScaffoldRuntime()).inspect())
             return
         }
-        let domainText = try flags["domain"] ?? scaffoldAnswer("Hvilket HAVEN-domene skal levere scaffold-katalogen?")
+        let domainText = try flags["domain"] ?? (guided ? "haven.digipomps.org" : scaffoldAnswer("Hvilket HAVEN-domene skal levere scaffold-katalogen?"))
         let domain = try StarterIdentityStore.validateDomain(domainText)
+        if guided {
+            guard flags["offline"] == nil || flags["catalog"] != nil else { throw OnboardingError.invalidInput }
+            print("Kontrollerer signert programvare fra \(domain).")
+        }
         let channel = flags["channel"] ?? "stable"
         guard ["stable", "beta"].contains(channel), !(flags["catalog"] != nil && flags["catalog-url"] != nil) else { throw OnboardingError.invalidInput }
         var publisher = flags["trusted-publisher-key"]
@@ -70,9 +134,21 @@ extension SproutCLI {
             guard bytes.count <= 1_048_576 else { throw ScaffoldInstallationError.invalidCatalog }
             catalog = try JSONDecoder().decode(ScaffoldExecutableCatalog.self, from: bytes)
             try ScaffoldExecutableCatalogValidator().validate(catalog: catalog, context: .init(expectedDomain: domain, trustedPublisherPublicKeys: [publisher]))
+        } else if guided, let key = flags["trusted-publisher-key"] {
+            // Independent, explicitly supplied software authority. Never
+            // retry a rejected descriptor with a key obtained from it.
+            let endpoint = try OnboardingTrust.endpoint("https://\(domain)/v1/software/catalog", domain: domain)
+            catalog = try await ScaffoldExecutableCatalogHTTPClient(endpoint: endpoint, session: BoundedHTTPSessions.onboarding)
+                .fetch(expectedDomain: domain, trustedPublisherPublicKeys: [key])
         } else {
-            let descriptor = try await OnboardingHTTPService().discover(domain: domain)
-            try OnboardingTrust.validate(descriptor, domain: domain, pinnedKey: publisher)
+            let descriptor: ScaffoldAdminTrustRootDescriptor
+            do {
+                descriptor = try await OnboardingHTTPService().discover(domain: domain)
+                try OnboardingTrust.validate(descriptor, domain: domain, pinnedKey: publisher)
+            } catch {
+                if guided { throw CLIError.invalidArguments("Kan ikke bekrefte utgiveren på \(domain). Ingen programvare er hentet. Prøv igjen senere.") }
+                throw error
+            }
             if publisher == nil {
                 guard flags["yes"] == nil else { throw ScaffoldInstallationError.publisherPinRequired }
                 print("HTTPS-domenet \(domain) oppgir admin-noekkelen \(descriptor.scaffold_admin_public_key).")
@@ -85,8 +161,9 @@ extension SproutCLI {
             catalog = try await ScaffoldExecutableCatalogHTTPClient(endpoint: endpoint).fetch(expectedDomain: domain, trustedPublisherPublicKeys: [publisher])
         }
         guard let publisher else { throw ScaffoldInstallationError.publisherPinRequired }
-        // Persist trust after a verified catalog. Serialize with other trust writers.
-        if pins[domain] == nil {
+        // In the guided path a preview, cancellation or refusal must not pin
+        // anything. Recheck concurrent changes under the same writer lock.
+        func savePublisher() throws {
             let pinLock = try PrivateStateLock(directory: root)
             defer { withExtendedLifetime(pinLock) {} }
             if PrivateStateFiles.exists(pinURL) {
@@ -96,6 +173,7 @@ extension SproutCLI {
             pins[domain] = publisher
             try PrivateStateFiles.write(JSONEncoder().encode(pins), to: pinURL)
         }
+        if !guided && pins[domain] == nil { try savePublisher() }
         let platform = ScaffoldInstallationPlan.hostPlatform
         let purposes = Array(Set(catalog.artifacts.filter { $0.platform == platform && $0.channel == channel }.flatMap { $0.purpose_ids ?? [] })).sorted()
         guard catalog.version == "1.1", purposes.allSatisfy(ScaffoldInstallationPlan.validPurpose) else { throw ScaffoldInstallationError.invalidCatalog }
@@ -104,10 +182,13 @@ extension SproutCLI {
         if let purpose = flags["purpose"] {
             requested = purpose.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
         } else {
-            guard command == "dialogue" else { throw ScaffoldInstallationError.invalidPurpose }
+            guard guided || command == "dialogue" else { throw ScaffoldInstallationError.invalidPurpose }
             guard !purposes.isEmpty else { throw ScaffoldInstallationError.purposeUnavailable(platform) }
             print("Hvilke formaal skal denne maskinens scaffolds oppfylle?")
-            for (index, purpose) in purposes.enumerated() { print("\(index + 1). \(purpose)") }
+            for (index, purpose) in purposes.enumerated() {
+                let label = guided && purpose == "purpose://operate-local-haven-agent" ? "Drift av lokal HAVEN-agent" : purpose
+                print("\(index + 1). \(label)")
+            }
             let values = try scaffoldAnswer("Velg ett eller flere numre, skilt med komma:").split(separator: ",")
             requested = try values.map { value in
                 guard let number = Int(value.trimmingCharacters(in: .whitespaces)), purposes.indices.contains(number - 1) else { throw ScaffoldInstallationError.invalidPurpose }
@@ -115,10 +196,30 @@ extension SproutCLI {
             }
         }
         let plan = try ScaffoldInstallationPlan.make(catalog: catalog, domain: domain, publisherKeys: [publisher], purposes: requested, platform: platform, channel: channel)
-        try scaffoldJSON(plan)
-        if command == "plan" { return }
+        if !guided {
+            try scaffoldJSON(plan)
+            if command == "plan" { return }
+        }
         let service: ScaffoldServiceRequest?
-        if flags["download-only"] == "true" {
+        if guided {
+            let host = try flags["host"] ?? scaffoldAnswer("Hvilket DNS-navn skal tjenesten bruke? For eksempel haven.example.org")
+            let request = try ScaffoldServiceRequest.server(plan: plan, host: host, instance: flags["instance"] ?? "scaffold",
+                port: flags["port"], adminPort: flags["admin-port"], adminOrigin: flags["admin-public-origin"])
+            print("Instans \(request.instance) • \(platform) • \(plan.purposes.joined(separator: ", "))")
+            for artifact in plan.artifacts {
+                print("  \(artifact.artifact_id)  \(artifact.installation?.image ?? "")")
+            }
+            print("Web \(request.public_origin ?? "") → 127.0.0.1:\(request.listen_port ?? 0)")
+            print("Admin \(request.admin_public_origin ?? "") → 127.0.0.1:\(request.admin_listen_port ?? 0)")
+            print("HTTPS og DNS må være satt opp. Sprout oppretter eller gjenbruker separate lokale eiere.")
+            print("Ressursgrenser: web 2 GiB, Admin 1 GiB, node 256 MiB. Data under \(request.root)/\(request.instance).")
+            let missing = ScaffoldServiceController.missingHostTools()
+            if !missing.isEmpty { print("Mangler på verten: " + missing.joined(separator: ", ")) }
+            if command == "plan" { return }
+            guard missing.isEmpty else { throw CLIError.invalidArguments("Klargjør verten før installasjon. Ingen systempakker er endret.") }
+            service = request
+            try ScaffoldServiceController.requireHostAccess()
+        } else if flags["download-only"] == "true" {
             service = nil
         } else {
             let origin: String
@@ -145,13 +246,14 @@ extension SproutCLI {
                 : "Hente og installere web, egen AdminScaffold og signert node-agent, med separate lokale eiere og begrensede ressurser? [ja/nei]"
             guard try scaffoldAnswer(prompt).lowercased() == "ja" else { return }
         }
+        if guided { try savePublisher() }
         if var preflight = service {
             preflight.operation = "preflight"
             _ = try await ScaffoldServiceController.run(preflight)
         }
         let receipts = try await ScaffoldInstaller(root: installs, runtime: DockerScaffoldRuntime(localDaemon: service != nil)).install(
             catalog: catalog, domain: domain, publisherKeys: [publisher], purposes: requested, platform: platform, channel: channel, offline: flags["offline"] == "true")
-        try scaffoldJSON(receipts)
+        if !guided { try scaffoldJSON(receipts) }
         if flags["offline"] == "true" { print("Offline: bare allerede tilgjengelige og digest-kontrollerte bilder er brukt. Ingen nedlasting ble utfoert.") }
         if let service {
             // Authorization must still hold immediately before executing the
@@ -159,7 +261,12 @@ extension SproutCLI {
             _ = try ScaffoldInstallationPlan.make(catalog: catalog, domain: domain, publisherKeys: [publisher],
                                                   purposes: requested, platform: platform, channel: channel)
             let result = try await ScaffoldServiceController.run(service)
-            print(String(decoding: result, as: UTF8.self))
+            if guided {
+                print("Web, Admin og node er kontrollert. Åpne \(service.public_origin ?? "").")
+                print("Kontroller senere med sprout server status --instance \(service.instance)")
+            } else {
+                print(String(decoding: result, as: UTF8.self))
+            }
             print("Tjenesten er startet og kontrollert paa loopback. HTTPS-proxy og offentlig tilgjengelighet kontrolleres separat.")
         } else {
             print("Installert og digest-kontrollert. --download-only: ingen tjeneste er startet.")

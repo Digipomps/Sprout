@@ -1,5 +1,46 @@
 # Purpose-driven scaffold installation
 
+## Guided Linux setup (candidate, 2026-12-16)
+
+On an interactive Linux terminal, bare `sprout` offers server setup, status
+or personal onboarding. Piped input retains the existing onboarding contract.
+`sprout server` opens setup directly. It requires no personal account, local
+model, GPU or graphical desktop. Choose a purpose from the signed list, enter
+the server's own DNS name and review all three images before accepting.
+
+The default publisher domain is `haven.digipomps.org`. Without a separately
+verified publisher key, discovery and explicit first-contact trust still
+apply. The default endpoint must be operational before using this path.
+Giving `server` an independently verified `--trusted-publisher-key` selects
+the signed HTTPS catalog at `/v1/software/catalog` on the selected domain
+before lookup. This grants no identity rights. There is no retry through
+another trust source, domain or environment after a verification failure.
+A signed local catalog also works. For network-free installation supply
+both `--offline` and `--catalog` with preloaded images.
+
+For a prepared host, preview the plan with `sprout server plan --host haven.example.org`.
+Use the same options without `plan` for installation. Sprout suggests
+`https://haven.example.org` and `https://admin.haven.example.org` with local
+ports 9089 and 9098. Override the latter origin with `--admin-public-origin`.
+DNS, HTTPS routing including Admin from the node, registry access, Linux
+administrator access, Docker, Python 3, OpenSSL, util-linux and libjemalloc2
+are host prerequisites. Sprout reports missing host tools. It does not
+provision DNS, modify system packages or configure public TLS.
+
+Repeat the same options after interruption. A cached image is reused only
+after repository, digest and architecture match. `sprout server status`
+checks the default running service without contacting the publisher.
+Use `--instance NAME` consistently for a nondefault installation.
+
+For isolated acceptance, `Scripts/test_server_linux.py --help` lists inputs.
+The fresh phase refuses a populated image store or existing service root.
+It verifies the operator-supplied binary digest, preview, refusal, install,
+real status, public web build and repeat. After a separate authorized reboot,
+the verify-reboot phase compares the original owner, Admin fingerprint,
+manifest, generation and images. It never reboots or removes services.
+Keep the evidence directory private. The harness automates inputs and cannot
+measure a first-time user's effort or prove personal sign-in.
+
 Candidate source contract: 2026-10-14; full real-image acceptance remains required. Live verification results are recorded separately.
 
 `sprout scaffold` is the lightweight CLI entry point for a scaffold administrator.
