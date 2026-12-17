@@ -1,6 +1,6 @@
 # Purpose-driven scaffold installation
 
-## Guided Linux setup (candidate, 2026-12-16)
+## Guided Linux setup (candidate, 2026-12-17)
 
 On an interactive Linux terminal, bare `sprout` offers server setup, status
 or personal onboarding. Piped input retains the existing onboarding contract.
@@ -24,8 +24,21 @@ Use the same options without `plan` for installation. Sprout suggests
 ports 9089 and 9098. Override the latter origin with `--admin-public-origin`.
 DNS, HTTPS routing including Admin from the node, registry access, Linux
 administrator access, Docker, Python 3, OpenSSL, util-linux and libjemalloc2
-are host prerequisites. Sprout reports missing host tools. It does not
-provision DNS, modify system packages or configure public TLS.
+are host prerequisites. DNS, the HTTPS proxy and credentials for
+private registries must already be configured.
+
+On Debian 12 or 13 with APT, interactive server setup offers missing
+prerequisites in the same plan. The root administrator must type
+`installer` on a terminal after reading the package and service list.
+Any other response cancels this plan. Plan-only and offline operation
+never install packages. Piped input and `--yes` cannot authorize APT.
+The allowed packages are python3, openssl, util-linux, libjemalloc2,
+docker.io and, on Debian 13, docker-cli. The host's configured repositories
+and dependencies apply. Installing Docker can start its daemon and change
+network rules. No package removals are permitted. After APT, Sprout checks
+the host and revalidates the signed catalog before applying the service plan.
+Package changes persist if a later phase fails. A stopped daemon must be
+restored by the operator. No automatic privilege escalation is performed.
 
 Repeat the same options after interruption. A cached image is reused only
 after repository, digest and architecture match. `sprout server status`
@@ -33,7 +46,8 @@ checks the default running service without contacting the publisher.
 Use `--instance NAME` consistently for a nondefault installation.
 
 For isolated acceptance, `Scripts/test_server_linux.py --help` lists inputs.
-The fresh phase refuses a populated image store or existing service root.
+The fresh phase requires a terminal and refuses a populated image store
+or existing service root. The administrator confirms the installation.
 It verifies the operator-supplied binary digest, preview, refusal, install,
 real status, public web build and repeat. After a separate authorized reboot,
 the verify-reboot phase compares the original owner, Admin fingerprint,
@@ -41,7 +55,16 @@ manifest, generation and images. It never reboots or removes services.
 Keep the evidence directory private. The harness automates inputs and cannot
 measure a first-time user's effort or prove personal sign-in.
 
-Candidate source contract: 2026-10-14; full real-image acceptance remains required. Live verification results are recorded separately.
+On 2026-12-17, the HD-0704 candidate passed fresh installation, repeat and
+host reboot on an isolated Debian 13 x86_64 VM. The test used the three
+HAVEN executables from revision 5648e37c63dc92ea9ccd8b75fbd82a1d6958b47f
+with a private catalog, pinned test publisher, DNS, TLS proxy and registry.
+The node image included a trust bundle for the lab CA. Public distribution,
+default publisher discovery, sign-in and other OS versions require separate
+verification. Package installation requires the server administrator's own
+terminal. Piping the confirmation text into Sprout fails.
+
+## Scaffold administration
 
 `sprout scaffold` is the lightweight CLI entry point for a scaffold administrator.
 `sprout onboard --role scaffoldadmin` enters the same flow. Existing personal

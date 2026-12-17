@@ -168,15 +168,11 @@ class PortAvailabilityTests(unittest.TestCase):
                     self.assertEqual(client.recv(1), b'')
                     client.shutdown(socket.SHUT_WR)
                     self.assertEqual(server.recv(1), b'')
-        # Observe the actual kernel state instead of sleeping for TCP expiry.
-        deadline = time.monotonic() + 2
-        while True:
-            states = [row.split()[3] for row in Path('/proc/net/tcp').read_text().splitlines()[1:]
-                      if int(row.split()[1].split(':')[1], 16) == port]
-            if '06' in states and '0A' not in states:
-                break
-            self.assertLess(time.monotonic(), deadline, 'TIME_WAIT not observed: ' + repr(states))
-            time.sleep(.01)
+        # Both FINs were acknowledged above. Read the kernel state once.
+        states = [row.split()[3] for row in Path('/proc/net/tcp').read_text().splitlines()[1:]
+                  if int(row.split()[1].split(':')[1], 16) == port]
+        self.assertIn('06', states)
+        self.assertNotIn('0A', states)
         # Negative control: the published plain-bind probe rejects this state.
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as old_probe:
             with self.assertRaises(OSError) as caught:
@@ -300,7 +296,7 @@ class DockerModel(s.System):
             raise s.Rejected('command_interrupted')
         return result
 
-    def pause(self):
+    def reconnect(self, attempt):
         pass
 
     def http(self, port, path, *, json_body=None):
@@ -686,6 +682,22 @@ class ServiceTests(unittest.TestCase):
             self.execute()
         self.assertFalse(key.exists())
         self.assertEqual(self.system.native_calls, 1)
+
+    def test_streamed_bootstrap_validates_elf_permissions_and_size(self):
+        path = self.base / 'bootstrap'
+        content = b'\x7fELF' + bytes(2 * 65536)
+        path.write_bytes(content)
+        path.chmod(0o755)
+        self.assertEqual(s.bootstrap_digest(path), s.digest(content))
+        self.assertGreaterEqual(s.MAX_BOOTSTRAP, 556601792)
+        path.chmod(0o777)
+        self.rejected('unsafe_file', lambda: s.bootstrap_digest(path))
+        path.chmod(0o755)
+        path.write_bytes(b'not executable')
+        self.rejected('bootstrap_not_linux_executable', lambda: s.bootstrap_digest(path))
+        with path.open('ab') as file:
+            file.truncate(s.MAX_BOOTSTRAP + 1)
+        self.rejected('unsafe_file', lambda: s.bootstrap_digest(path))
 
     def test_changed_extracted_binary_not_executed_on_retry(self):
         self.system.native_fail = True

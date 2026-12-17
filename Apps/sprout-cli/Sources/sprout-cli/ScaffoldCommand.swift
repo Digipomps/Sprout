@@ -36,6 +36,8 @@ extension SproutCLI {
             kontrollert utgivernøkkel velger direkte signert katalog på samme domene.
             HOST er eget DNS-navn, med separat admin.HOST. HTTPS må peke mot
             lokale porter 9089 og 9098. Status bruker bare lokal tilstand.
+            På Debian 12/13 tilbys manglende systempakker via APT. Krever at en
+            administrator skriver «installer» i terminalen. Ingen pakkeendring i plan eller offline.
             """)
             return
         }
@@ -201,6 +203,7 @@ extension SproutCLI {
             if command == "plan" { return }
         }
         let service: ScaffoldServiceRequest?
+        var prerequisites: DebianPrerequisites?
         if guided {
             let host = try flags["host"] ?? scaffoldAnswer("Hvilket DNS-navn skal tjenesten bruke? For eksempel haven.example.org")
             let request = try ScaffoldServiceRequest.server(plan: plan, host: host, instance: flags["instance"] ?? "scaffold",
@@ -215,10 +218,17 @@ extension SproutCLI {
             print("Ressursgrenser: web 2 GiB, Admin 1 GiB, node 256 MiB. Data under \(request.root)/\(request.instance).")
             let missing = ScaffoldServiceController.missingHostTools()
             if !missing.isEmpty { print("Mangler på verten: " + missing.joined(separator: ", ")) }
+            if !missing.isEmpty, flags["offline"] == nil, let hostPlan = DebianPrerequisites.current() {
+                print("Debian \(hostPlan.version) • APT oppdaterer pakkelistene og installerer \(hostPlan.packages.joined(separator: ", ")) med nødvendige avhengigheter.")
+                print("Endringene er varige. Docker kan starte og opprette nettverksregler. DNS og HTTPS må være klargjort.")
+                prerequisites = hostPlan
+            }
             if command == "plan" { return }
-            guard missing.isEmpty else { throw CLIError.invalidArguments("Klargjør verten før installasjon. Ingen systempakker er endret.") }
+            guard !missing.contains("autorisert administrator") else { throw ScaffoldServiceError.rootRequired }
+            guard missing.isEmpty || prerequisites != nil else {
+                throw CLIError.invalidArguments("Klargjør manglende vertskrav før installasjon. Ingen systempakker er endret.")
+            }
             service = request
-            try ScaffoldServiceController.requireHostAccess()
         } else if flags["download-only"] == "true" {
             service = nil
         } else {
@@ -241,12 +251,27 @@ extension SproutCLI {
             try ScaffoldServiceController.requireHostAccess()
             try scaffoldJSON(service!)
         }
-        if flags["yes"] == nil {
+        if let prerequisites {
+            let answer = try scaffoldAnswer("Godkjenn systempakkene og tjenestene ovenfor ved å skrive installer. Alt annet avbryter.")
+            guard answer == "installer" else { print("Avbrutt før systemendringer."); return }
+            _ = try ScaffoldInstallationPlan.make(catalog: catalog, domain: domain, publisherKeys: [publisher],
+                                                  purposes: requested, platform: platform, channel: channel)
+            try prerequisites.install(confirmation: answer)
+            let remaining = ScaffoldServiceController.missingHostTools()
+            guard remaining.isEmpty else {
+                throw CLIError.invalidArguments("Etter APT mangler fortsatt \(remaining.joined(separator: ", ")). Kontroller verten før nytt forsøk.")
+            }
+        } else if flags["yes"] == nil {
             let prompt = service == nil ? "Hente og installere disse \(plan.artifacts.count) scaffold-bildene med Docker? [ja/nei]"
                 : "Hente og installere web, egen AdminScaffold og signert node-agent, med separate lokale eiere og begrensede ressurser? [ja/nei]"
             guard try scaffoldAnswer(prompt).lowercased() == "ja" else { return }
         }
-        if guided { try savePublisher() }
+        if guided {
+            try ScaffoldServiceController.requireHostAccess()
+            _ = try ScaffoldInstallationPlan.make(catalog: catalog, domain: domain, publisherKeys: [publisher],
+                                                  purposes: requested, platform: platform, channel: channel)
+            try savePublisher()
+        }
         if var preflight = service {
             preflight.operation = "preflight"
             _ = try await ScaffoldServiceController.run(preflight)
@@ -275,6 +300,7 @@ extension SproutCLI {
     }
 
     private static func scaffoldAnswer(_ prompt: String) throws -> String {
+        fflush(nil) // Present the full plan before the unbuffered confirmation prompt.
         try FileHandle.standardOutput.write(contentsOf: Data((prompt + "\n> ").utf8))
         guard let answer = readLine(), answer != "/pause", OnboardingProfile.validAnswer(answer) else { throw OnboardingError.paused }
         return answer

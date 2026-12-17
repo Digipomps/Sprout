@@ -13,6 +13,7 @@ from pathlib import Path
 import platform
 import re
 import subprocess
+import sys
 import time
 
 
@@ -85,14 +86,23 @@ def main():
     if args.phase == "fresh":
         require(not os.path.lexists("/var/lib/haven-sprout") and not os.path.lexists("/var/lib/haven/sprout"),
                 "existing service root, not a fresh host")
-        require(not subprocess.check_output(["/usr/bin/docker", "--host", "unix:///var/run/docker.sock",
-                                             "image", "ls", "-aq"]).strip(), "image cache not empty")
+        require(sys.stdin.isatty() and sys.stdout.isatty(), "interactive administrator required")
+        docker = Path("/usr/bin/docker")
+        present = docker.exists()
+        if present:
+            require(not subprocess.check_output([str(docker), "--host", "unix:///var/run/docker.sock",
+                                                 "image", "ls", "-aq"]).strip(), "image cache not empty")
+        else:
+            require(not os.path.lexists("/var/lib/docker"), "existing Docker data")
         evidence.mkdir(mode=0o700)
         preview = run(["plan", *flags])
         require("https://admin." + args.host in preview and not (evidence / "state").exists(), "preview")
         run(flags, "nei\n")
         require(not (evidence / "state").exists() and not os.path.lexists("/var/lib/haven-sprout"), "decline")
-        run(flags, "ja\n")
+        require(docker.exists() == present, "declining changed system packages")
+        # Only the interactive administrator may authorize APT on this host.
+        subprocess.run([str(binary), "server", *flags], timeout=1500, check=True)
+        require(docker.exists() and (evidence / "state").is_dir(), "installation was not approved")
         identity = verify()
         run(flags, "ja\n")
         require(verify() == identity, "repeat changed service identity or data binding")

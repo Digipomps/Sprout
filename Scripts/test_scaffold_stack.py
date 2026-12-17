@@ -143,6 +143,9 @@ class StackDockerModel(baseline.DockerModel):
                 'latestSnapshotAcceptedAt': time.time(), 'persistenceStatus': 'healthy'}
             if self.audit_fault == 'owner': value['ownerUUID'] = 'other'
             if self.audit_fault == 'stale': value['latestSnapshotAcceptedAt'] -= 301
+            if self.audit_fault == 'connecting':
+                value['latestSnapshotAcceptedAt'] = None
+                self.audit_fault = None
         else:
             value = {'status': 'ready', 'trustedAgentKeyPolicy': 'required', 'freshSnapshotPolicy': 'required',
                 'activeTrustedAgentKeyCount': 1, 'freshRecordCount': 1, 'publicOriginReady': True, 'bridgeReady': True}
@@ -542,6 +545,13 @@ class StackTests(unittest.TestCase):
         self.assertEqual(self.execute()['status'], 'ready')
         item = self.system.container('sprout-test-admin-enroll')
         self.assertGreater(item['run_logs'][0][0], item['State']['FinishedAt'])
+
+    def test_sequence_can_precede_first_authenticated_delivery(self):
+        retries = []
+        self.system.reconnect = retries.append
+        self.system.audit_fault = 'connecting'
+        self.assertEqual(self.execute()['status'], 'ready')
+        self.assertEqual(retries, [0])
 
     def test_wrong_owner_tls_or_relaxed_freshness_never_becomes_ready(self):
         for fault in ('owner', 'optional', 'tls'):

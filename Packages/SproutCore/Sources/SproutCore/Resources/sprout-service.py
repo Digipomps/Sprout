@@ -267,21 +267,41 @@ def mkdir(path, uid=None, gid=None, mode=0o755):
     require(os.lstat(path).st_gid == gid, 'unsafe_directory_group')
 
 
-def read_file(path, uid=None, modes=(0o600,), limit=MAX_JSON):
+# The Linux bootstrap includes Swift symbols and may exceed 512 MiB.
+# Bound extraction independently of memory usage and hash from one pinned fd.
+MAX_BOOTSTRAP = 1 << 30
+
+
+def bootstrap_digest(path):
+    return read_file(path, modes=(0o755,), limit=MAX_BOOTSTRAP, elf_digest=True)
+
+
+def read_file(path, uid=None, modes=(0o600,), limit=MAX_JSON, *, elf_digest=False):
     uid = ROOT_UID if uid is None else uid
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and info.st_uid == uid and stat.S_IMODE(info.st_mode) in modes and info.st_nlink == 1 and 0 <= info.st_size <= limit, 'unsafe_file')
         data = bytearray()
-        while len(data) <= limit:
-            chunk = os.read(fd, min(65536, limit + 1 - len(data)))
+        hasher = hashlib.sha256() if elf_digest else None
+        total = 0
+        while total <= limit:
+            chunk = os.read(fd, min(65536, limit + 1 - total))
             if not chunk:
                 break
-            data.extend(chunk)
-        require(len(data) <= limit, 'document_too_large')
+            total += len(chunk)
+            if hasher is None:
+                data.extend(chunk)
+            else:
+                hasher.update(chunk)
+                data.extend(chunk[:4 - len(data)])
+        require(total <= limit, 'document_too_large')
+        require(total == info.st_size, 'file_changed')
         after = os.fstat(fd)
         require((info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) == (after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns), 'file_changed')
+        if hasher is not None:
+            require(data == b'\x7fELF', 'bootstrap_not_linux_executable')
+            return 'sha256:' + hasher.hexdigest()
         return bytes(data)
     finally:
         os.close(fd)
@@ -396,8 +416,10 @@ class System:
             reason = 'listen_port_busy' if error.errno == errno.EADDRINUSE else 'listen_port_probe_failed'
             raise Rejected(reason) from None
 
-    def pause(self):
-        time.sleep(1)
+    def reconnect(self, attempt):
+        # Only used while a service connection is unavailable. Bounded at
+        # eight seconds and ten attempts. A healthy response ends the retry.
+        time.sleep(min(8.0, 0.25 * 2 ** attempt))
 
 
 def host_preflight(request):
@@ -566,33 +588,35 @@ class Coordinator:
         metadata = native / 'Package.resolved'
         app_info = native / 'build-info.json'
         if self.state.get('native_sha256'):
-            require(digest(read_file(binary, modes=(0o755,), limit=512 << 20)) == self.state['native_sha256'], 'bootstrap_binary_changed')
+            require(bootstrap_digest(binary) == self.state['native_sha256'], 'bootstrap_binary_changed')
             require(digest(read_file(metadata, modes=(0o644,))) == self.state['package_sha256'], 'package_metadata_changed')
             return binary
         # Extraction uses a non-running container. No image code runs as root.
         container = self.system.docker('create', '--network', 'none', '--entrypoint', '/bin/true', self.request['image']).decode().strip()
         require(re.fullmatch(r'[0-9a-f]{64}', container), 'invalid_extraction_container')
         try:
-            for source, target, mode, maximum in [('/app/CellScaffoldIdentityBootstrap', binary, 0o755, 512 << 20),
+            for source, target, mode, maximum in [('/app/CellScaffoldIdentityBootstrap', binary, 0o755, MAX_BOOTSTRAP),
                                                  ('/app/BuildMetadata/Package.resolved', metadata, 0o644, MAX_JSON),
                                                  ('/app/BuildMetadata/build-info.json', app_info, 0o644, MAX_JSON)]:
                 if target.exists() or target.is_symlink():
-                    read_file(target, modes=(mode,), limit=maximum)
+                    if target == binary:
+                        bootstrap_digest(target)
+                    else:
+                        read_file(target, modes=(mode,), limit=maximum)
                     target.unlink()  # Only root-owned extracted tools, never vault/key state.
                 self.system.docker('cp', container + ':' + source, str(target))
                 info = os.lstat(target)
                 require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= maximum, 'unsafe_extracted_file')
                 os.chown(target, ROOT_UID, ROOT_GID)
                 os.chmod(target, mode)
-            blob = read_file(binary, modes=(0o755,), limit=512 << 20)
-            require(blob[:4] == b'\x7fELF', 'bootstrap_not_linux_executable')
+            native_digest = bootstrap_digest(binary)
             package = decode(read_file(metadata, modes=(0o644,)))
             pins = {p['identity'].lower(): p['state']['revision'] for p in package.get('pins', [])}
             require(all(isinstance(pins.get(key), str) and HEX40.fullmatch(pins[key]) for key in ('cellprotocol', 'dimymicropayments', 'dimymint')), 'package_revisions_missing')
             actual = decode(read_file(app_info, modes=(0o644,)))
             require(actual == self.state['build'], 'packaged_build_metadata_conflict')
             self.state['build'].update({key + '_revision': pins[key] for key in ('cellprotocol', 'dimymicropayments', 'dimymint')})
-            self.state['native_sha256'] = digest(blob)
+            self.state['native_sha256'] = native_digest
             self.state['package_sha256'] = digest(read_file(metadata, modes=(0o644,)))
             self.save()
         finally:
@@ -742,7 +766,7 @@ class Coordinator:
         self.state['phase'] = 'canonical-ready'
         self.save()
 
-    def health(self, attempts=90):
+    def health(self, attempts=10):
         for attempt in range(attempts):
             try:
                 code, _, body = self.system.http(self.request['listen_port'], '/health/ready')
@@ -777,10 +801,12 @@ class Coordinator:
                                 'purpose_discovery_binding_mismatch')
                 return {'readiness': True, 'build_matches': True, 'login_surface': True,
                         'unauthenticated_porthole_denied': True, 'selected_purpose_discovery': True}
-            except (Rejected, OSError, http.client.HTTPException, ValueError):
-                if attempt + 1 == attempts:
+            except (Rejected, OSError, http.client.HTTPException, ValueError) as failure:
+                unavailable = (isinstance(failure, (ConnectionError, TimeoutError, http.client.RemoteDisconnected))
+                               or isinstance(failure, Rejected) and failure.reason in ('service_not_ready',))
+                if not unavailable or attempt + 1 == attempts:
                     raise Rejected('local_functional_acceptance_failed') from None
-                self.system.pause()
+                self.system.reconnect(attempt)
         raise Rejected('local_functional_acceptance_failed')
 
     def receipt(self, container, checks):
@@ -897,7 +923,7 @@ class Coordinator:
             os.close(global_fd)
 
 
-# The fixed loop checks the existing counter before EVERY invocation, including
+# Check the existing counter before EVERY signed push, including
 # after a Docker restart. It never repairs/removes the file or rotates a key.
 # NodeAdminAgent records the next sequence before attempting ingestion; gaps
 # after a failed POST are safe, replay/reset is not. Exactly one owned container
@@ -913,7 +939,12 @@ while :; do
   case "$sequence" in 0|[1-9]*) :;; *) exit 72;; esac
   test "$sequence" -lt 900000000000000000 || exit 72
   /tools/NodeAdminAgent "$@" || exit 73
-  sleep 60
+  # Each successful signed push has a 300 s lease. Arm its next renewal
+  # for one minute before expiry. Do not probe Admin between deliveries.
+  issued=$(stat -c %Y /state/latest.json) || exit 74
+  delay=$((issued + 300 - 60 - $(date +%s)))
+  test "$delay" -gt 0 && test "$delay" -le 300 || exit 74
+  sleep "$delay"
 done'''
 
 
@@ -1327,7 +1358,7 @@ class StackCoordinator(Coordinator):
         stack['phase'] = 'ready'
         self.save()
 
-    def admin_started(self, attempts=60):
+    def admin_started(self, attempts=10):
         # Initial readiness needs telemetry. Wait only for the initialized HTTP
         # listener before launching the signer, never for final ready=true here.
         for attempt in range(attempts):
@@ -1335,11 +1366,14 @@ class StackCoordinator(Coordinator):
                 code, _, data = private_http(self.system, self.request['admin_listen_port'], '/health/startup', self.request['admin_public_origin'])
                 require(code == 200 and decode(data).get('status') == 'started', 'admin_not_started')
                 return
-            except (Rejected, OSError, http.client.HTTPException, ValueError):
-                if attempt + 1 == attempts: raise Rejected('admin_startup_failed') from None
-                self.system.pause()
+            except (Rejected, OSError, http.client.HTTPException, ValueError) as failure:
+                unavailable = (isinstance(failure, (ConnectionError, TimeoutError, http.client.RemoteDisconnected))
+                               or isinstance(failure, Rejected) and failure.reason in ('admin_not_started',))
+                if not unavailable or attempt + 1 == attempts:
+                    raise Rejected('admin_startup_failed') from None
+                self.system.reconnect(attempt)
 
-    def admin_health(self, attempts=90):
+    def admin_health(self, attempts=10):
         stack = self.state['stack']
         token = read_file(self.instance / 'admin-secrets' / 'metrics-token', ADMIN_UID, (0o400,)).decode()
         for attempt in range(attempts):
@@ -1355,9 +1389,13 @@ class StackCoordinator(Coordinator):
                 require(code == 200 and audit.get('schemaVersion') == 'haven.admin.restore-audit.v1'
                         and audit.get('ownerUUID') == stack['admin_owner_uuid']
                         and audit.get('ownerSigningKeyFingerprint') == stack['enrollment']['owner']['signingKeyFingerprintDigest']
-                        and audit.get('activeTrustedAgentKeyCount') == 1 and audit.get('persistenceStatus') == 'healthy'
-                        and isinstance(audit.get('latestSnapshotAcceptedAt'), (float, int))
-                        and 0 <= time.time() - audit['latestSnapshotAcceptedAt'] <= 300, 'admin_owner_audit_failed')
+                        and audit.get('activeTrustedAgentKeyCount') == 1 and audit.get('persistenceStatus') == 'healthy',
+                        'admin_owner_audit_failed')
+                # Saving a sequence precedes the HTTPS delivery. The agent is
+                # not connected yet if Admin has never accepted a snapshot.
+                accepted = audit.get('latestSnapshotAcceptedAt')
+                require(accepted is not None, 'node_snapshot_missing')
+                require(type(accepted) in (float, int) and 0 <= time.time() - accepted <= 300, 'admin_owner_audit_failed')
                 code, _, data = private_http(self.system, self.request['admin_listen_port'], '/health/ready', self.request['admin_public_origin'])
                 ready = decode(data)
                 require(code == 200 and ready.get('status') == 'ready'
@@ -1374,11 +1412,14 @@ class StackCoordinator(Coordinator):
                     'active_trusted_agent_keys': audit['activeTrustedAgentKeyCount'], 'latest_snapshot_accepted_at': audit.get('latestSnapshotAcceptedAt'),
                     'observed_sequence': sequence, 'public_tls_verified': True, 'scope': 'dedicated-sidecar-no-host-collector'}
                 return self.last_admin_audit
-            except (Rejected, OSError, http.client.HTTPException, ValueError):
-                if attempt + 1 == attempts: raise Rejected('admin_functional_acceptance_failed') from None
-                self.system.pause()
+            except (Rejected, OSError, http.client.HTTPException, ValueError) as failure:
+                unavailable = (isinstance(failure, (ConnectionError, TimeoutError, http.client.RemoteDisconnected))
+                               or isinstance(failure, Rejected) and failure.reason in ('node_snapshot_missing', 'admin_not_ready'))
+                if not unavailable or attempt + 1 == attempts:
+                    raise Rejected('admin_functional_acceptance_failed') from None
+                self.system.reconnect(attempt)
 
-    def health(self, attempts=90):
+    def health(self, attempts=10):
         self.admin_health(attempts)
         return dict(super().health(attempts), admin_ready=True, signed_node_snapshot_ready=True)
 

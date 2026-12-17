@@ -17,6 +17,7 @@ public enum ScaffoldServiceError: Error, Equatable, CustomStringConvertible {
     case missingServiceProfile
     case multipleServices
     case pythonUnavailable
+    case packageInstallationFailed(Int32)
     case invalidResponse
     case coordinatorFailed(Int32, String)
 
@@ -28,6 +29,7 @@ public enum ScaffoldServiceError: Error, Equatable, CustomStringConvertible {
         case .missingServiceProfile: return "Den signerte katalogen mangler en komplett web/Admin/agent-stack for formaalet. Bruk --download-only for bare bildeinstallasjon."
         case .multipleServices: return "Denne tjenesteprofilen krever akkurat en web-scaffold, en AdminScaffold og en nodeagent med signerte avhengigheter."
         case .pythonUnavailable: return "Tjenesteoppstart krever Python 3 paa /usr/bin/python3."
+        case .packageInstallationFailed(let status): return "APT stoppet (\(status)). Kontroller pakkestatus før du prøver igjen. Ingen scaffolds er startet av denne kjøringen."
         case .invalidResponse: return "Oppstartskoordinatoren returnerte en ugyldig kvittering. Ingen tjenesteaksept er bekreftet."
         case .coordinatorFailed(let code, let reason): return "Tjenesteoppsett stoppet (\(code)): \(reason). Eksisterende noekler og tilstand er beholdt."
         }
