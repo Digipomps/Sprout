@@ -135,7 +135,7 @@ public enum ScaffoldTrustRootSameOwnerRenewal {
 
     /// Matches the signing and key-agreement fields of CellVapor's v2 StrictVaultIdentityRecord.
     /// Properties/privateProperties are neither authority input nor exported by this operation.
-    private struct IdentityRecord: Decodable {
+    struct IdentityRecord: Decodable {
         let uuid: String
         let displayName: String
         let identityContext: String
@@ -162,7 +162,7 @@ public enum ScaffoldTrustRootSameOwnerRenewal {
         }
     }
 
-    private struct KeyRecord: Decodable {
+    struct KeyRecord: Decodable {
         let date: Date
         let privateKey: Bool
         let use: String
@@ -177,7 +177,7 @@ public enum ScaffoldTrustRootSameOwnerRenewal {
         }
     }
 
-    private static func decodePinnedV2Vault(_ encrypted: Data, masterKeyURL: URL) throws -> [IdentityRecord] {
+    static func decodePinnedV2Vault(_ encrypted: Data, masterKeyURL: URL) throws -> [IdentityRecord] {
         do {
             let storedKey = try boundedRead(masterKeyURL, maximum: 4_096)
             let masterKey: Data
@@ -218,7 +218,7 @@ public enum ScaffoldTrustRootSameOwnerRenewal {
         }
     }
 
-    private static func boundedRead(_ url: URL, maximum: Int) throws -> Data {
+    static func boundedRead(_ url: URL, maximum: Int) throws -> Data {
         do {
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
@@ -233,7 +233,7 @@ public enum ScaffoldTrustRootSameOwnerRenewal {
         }
     }
 
-    private static func canonicalToken(_ value: String, maximum: Int) -> Bool {
+    static func canonicalToken(_ value: String, maximum: Int) -> Bool {
         !value.isEmpty && value.utf8.count <= maximum && value == value.trimmingCharacters(in: .whitespacesAndNewlines)
             && !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
     }
@@ -245,11 +245,11 @@ public enum ScaffoldTrustRootSameOwnerRenewal {
         }
     }
 
-    private static func isSHA256(_ value: String) -> Bool {
+    static func isSHA256(_ value: String) -> Bool {
         value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
-    private static func sha256Hex(_ data: Data) -> String {
+    static func sha256Hex(_ data: Data) -> String {
         Hashing.sha256(data).map { String(format: "%02x", $0) }.joined()
     }
 }

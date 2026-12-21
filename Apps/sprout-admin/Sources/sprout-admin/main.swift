@@ -105,10 +105,12 @@ struct SproutAdminCLI {
         guard let subcommand = arguments.first else {
             throw AdminCLIError.invalidArguments(usage)
         }
-        let flags = try parseFlags(Array(arguments.dropFirst()))
+        let flags = try parseFlags(Array(arguments.dropFirst()), requireUniqueValues: subcommand == "create-from-pinned-v2-vault")
         switch subcommand {
         case "create-from-vapor-vault":
             try createEntityAnchorSnapshot(flags: flags)
+        case "create-from-pinned-v2-vault":
+            try createPinnedV2EntityAnchor(flags: flags)
         case "accept-entity-link":
             try acceptEntityLinkIntoAnchorSnapshot(flags: flags)
         default:
@@ -207,6 +209,48 @@ struct SproutAdminCLI {
             "subject_public_key": subjectPublicKey
         ]
         try emitJSON(summary, outPath: flags["summary-out"])
+    }
+
+    private static func createPinnedV2EntityAnchor(flags: [String: String]) throws {
+        let required: Set<String> = [
+            "entity-link", "expected-entity-link-sha256", "scaffold-domain", "entity-id", "anchored-public-key",
+            "expected-owner-uuid", "expected-owner-context", "expected-owner-fingerprint", "expected-vault-sha256",
+            "vault-file", "master-key-file", "snapshot-id", "expires-at", "out"
+        ]
+        let unknown = Set(flags.keys).subtracting(required).sorted()
+        guard unknown.isEmpty else {
+            throw AdminCLIError.invalidArguments("Unsupported pinned entity-anchor flags: \(unknown.map { "--\($0)" }.joined(separator: ", ")).")
+        }
+        for flag in required.sorted() { _ = try requiredFlag(flag, flags) }
+        let outputPath = try requiredFlag("out", flags)
+        let outputURL = URL(fileURLWithPath: outputPath)
+        guard !FileManager.default.fileExists(atPath: outputURL.path) else {
+            throw AdminCLIError.invalidArguments("--out must name a new file; refusing to overwrite \(outputPath).")
+        }
+        guard let expiresAt = try parseDate(requiredFlag("expires-at", flags)) else {
+            throw AdminCLIError.invalidArguments("Missing required --expires-at.")
+        }
+        let snapshot = try PinnedEntityAnchorSnapshot.create(
+            entityLinkData: Data(contentsOf: URL(fileURLWithPath: requiredFlag("entity-link", flags))),
+            expectedEntityLinkSHA256: requiredFlag("expected-entity-link-sha256", flags),
+            scaffoldDomain: requiredFlag("scaffold-domain", flags),
+            entityID: requiredFlag("entity-id", flags),
+            anchoredPublicKey: requiredFlag("anchored-public-key", flags),
+            vaultPaths: VaporVaultPaths(vaultFileURL: URL(fileURLWithPath: requiredFlag("vault-file", flags)),
+                masterKeyFileURL: URL(fileURLWithPath: requiredFlag("master-key-file", flags))),
+            ownerPins: ScaffoldTrustRootSameOwnerRenewalOwnerPins(
+                uuid: requiredFlag("expected-owner-uuid", flags), context: requiredFlag("expected-owner-context", flags),
+                signingKeyFingerprintDigest: requiredFlag("expected-owner-fingerprint", flags),
+                encryptedVaultSHA256: requiredFlag("expected-vault-sha256", flags)),
+            snapshotID: requiredFlag("snapshot-id", flags), expiresAt: expiresAt)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(snapshot).write(to: outputURL, options: [.withoutOverwriting])
+        try emitJSON([
+            "snapshot_path": outputPath, "snapshot_id": snapshot.snapshot_id,
+            "scaffold_domain": snapshot.scaffold_domain, "admin_public_key": snapshot.admin_public_key,
+            "issued_at": snapshot.issued_at, "expires_at": snapshot.expires_at
+        ], outPath: nil)
     }
 
     private static func acceptEntityLinkIntoAnchorSnapshot(flags: [String: String]) throws {
@@ -598,6 +642,7 @@ struct SproutAdminCLI {
     Usage:
       sprout-admin vapor-vault list-identities [--vault-root <dir>] [--vault-file <path>] [--master-key-file <path>] [--out <file>]
       sprout-admin entity-anchor create-from-vapor-vault --scaffold-domain <domain> --identity-context <ctx> --entity-id <id> --subject-public-key <b64url> --subject-domain <domain> [--accepted-contract-ids <id1,id2>] [--vault-root <dir>] [--vault-file <path>] [--master-key-file <path>] [--snapshot-id <id>] [--issued-at <ISO8601>] [--expires-at <ISO8601>] [--added-at <ISO8601>] [--now <ISO8601>] [--out <file>] [--summary-out <file>]
+      sprout-admin entity-anchor create-from-pinned-v2-vault --entity-link <link.json> --expected-entity-link-sha256 <hex> --scaffold-domain <domain> --entity-id <id> --anchored-public-key <b64url> --expected-owner-uuid <uuid> --expected-owner-context Scaffold --expected-owner-fingerprint <b64url> --expected-vault-sha256 <hex> --vault-file <path> --master-key-file <path> --snapshot-id <new-id> --expires-at <ISO8601> --out <new-file>
       sprout-admin entity-anchor accept-entity-link --snapshot <snapshot.json> --entity-link <entity-link.json> --identity-context <ctx> [--entity-id <id> | --anchored-public-key <b64url> [--anchored-domain <domain>]] [--vault-root <dir>] [--vault-file <path>] [--master-key-file <path>] [--snapshot-id <id>] [--issued-at <ISO8601>] [--expires-at <ISO8601>] [--now <ISO8601>] [--out <file>] [--summary-out <file>]
       sprout-admin scaffold-trust-root renew-from-pinned-v2-vault --descriptor <old.json> --expected-descriptor-sha256 <hex> --scaffold-domain <domain> --expected-owner-uuid <uuid> --expected-owner-context Scaffold --expected-owner-fingerprint <b64url> --expected-vault-sha256 <hex> --vault-file <path> --master-key-file <path> --descriptor-id <new-id> --expires-at <ISO8601> --out <new-file>
       sprout-admin scaffold-trust-root create-from-vapor-vault --scaffold-domain <domain> --identity-context <ctx> [--resolver-public-keys <k1,k2>] [--bridge-owner-public-keys <k1,k2>] [--resolver-base-url <https://domain>] [--starter-bootstrap-url <https://domain/v1/resolver/starter-auth/intent>] [--bridge-discovery-url <https://domain/v1/bridges/query>] [--vault-root <dir>] [--vault-file <path>] [--master-key-file <path>] [--descriptor-id <id>] [--issued-at <ISO8601>] [--expires-at <ISO8601>] [--now <ISO8601>] [--out <file>] [--summary-out <file>]
