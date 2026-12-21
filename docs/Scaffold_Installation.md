@@ -64,6 +64,58 @@ default publisher discovery, sign-in and other OS versions require separate
 verification. Package installation requires the server administrator's own
 terminal. Piping the confirmation text into Sprout fails.
 
+## Public distribution check for Digipomps
+
+Use Python 3.10+ and OpenSSL 3. This is a release operator check. The Linux
+server does not need it. It reads only fixed HTTPS hosts without Docker login
+or redirects. A diagnostic run without an independent decision returns a
+nonzero status even if public endpoints are reachable.
+
+```sh
+python3 -B Scripts/check_public_stack.py staging
+python3 -B Scripts/check_public_stack.py prod
+```
+
+Use the exact bytes of the reviewed CellScaffold CI receipt
+(`haven.release.image-set.v1`, containing webImage, adminImage and nodeToolsImage).
+The separate operator decision is a JSON object with these required fields.
+
+| Field | Meaning |
+| --- | --- |
+| approved | Boolean true only after approval for this environment |
+| domain | Exact environment host |
+| publisher | Independently confirmed Ed25519 public key in unpadded base64url |
+| commit | Reviewed 40-character CellScaffold revision |
+| workflow_run_id | Corresponding CI run ID |
+| image_set_sha256 | Hex SHA-256 of the complete reviewed receipt |
+| version | Shared release version for all three images |
+
+Keep the decision in the trusted deployment channel. It is an operator input.
+The checker cannot authenticate its author or independently confirm CI provenance.
+Never derive approval from the endpoint being tested. Review image contents
+and publication rights before granting anonymous access. Do not expose the
+history of a private repository to make one image public.
+
+```sh
+python3 -B Scripts/check_public_stack.py staging --approved "$DECISION" --image-set "$RECEIPT" --prepare
+python3 -B Scripts/check_public_stack.py staging --approved "$DECISION" --image-set "$RECEIPT"
+```
+
+Preparation checks current domain trust and the three approved manifests,
+then emits a JSON environment proposal. It never writes server configuration.
+Review existing overrides, especially SPROUT_EXECUTABLE_CATALOG_PATH, which
+takes precedence over runtime signing. Preserve prior deployment settings for
+rollback. Apply through the deployment owner only. The second command also
+requires a live signed catalog matching the decision. Repeat for prod with its
+own owner and approval after staging acceptance.
+
+The check targets the current three-role Digipomps GHCR profile and its
+restricted canonical JSON fields. It fails closed on unsupported metadata.
+Manifest access alone cannot confirm layer downloads, native architecture,
+successful startup or owner access. Follow with the real Linux acceptance
+above on an empty host, including a separate first-contact preview without
+a command-line publisher key. Repeat on new releases and trust changes.
+
 ## Scaffold administration
 
 `sprout scaffold` is the lightweight CLI entry point for a scaffold administrator.
